@@ -1,0 +1,373 @@
+// AssetHub Enterprise Database Schema
+// Enhanced schema with finance, compliance, and return flows
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// User Management with GDPR compliance
+model User {
+  id                        Int       @id @default(autoincrement())
+  email                     String    @unique
+  name                      String
+  role                      Role      @default(EMPLOYEE)
+  departmentId              Int?
+  status                    UserStatus @default(ACTIVE)
+  
+  // HR integration fields
+  hiredAt                   DateTime?
+  terminatedAt              DateTime?
+  gdprDeletionEligibleAt    DateTime?
+  
+  // Mobile support
+  pushNotificationTokens    Json      @default("[]")
+  preferencesJson           Json      @default("{}")
+  
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+  
+  // Relations
+  department                Department? @relation(fields: [departmentId], references: [id])
+  assignedAssets            AssetAssignment[]
+  createdTickets            Ticket[]  @relation("TicketRequester")
+  assignedTickets           Ticket[]  @relation("TicketAssignee")
+  knowledgeBaseArticles     KnowledgeBase[] @relation("ArticleOwner")
+  pushNotifications         PushNotification[]
+  
+  @@map("users")
+}
+
+enum Role {
+  HR
+  IT_ADMIN
+  IT_SUPPORT
+  EMPLOYEE
+  FINANCE
+  MANAGER
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  TERMINATED
+  SUSPENDED
+}
+
+// Department Management
+model Department {
+  id                Int       @id @default(autoincrement())
+  name              String    @unique
+  description       String?
+  costCenter        String?
+  managerId         Int?
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  
+  // Relations
+  users             User[]
+  assets            Asset[]
+  retours           Retour[]
+  
+  @@map("departments")
+}
+
+// Enhanced Asset Management with Finance
+model Asset {
+  id                        Int       @id @default(autoincrement())
+  tag                       String    @unique
+  name                      String
+  categoryId                Int
+  model                     String?
+  serial                    String?
+  status                    AssetStatus @default(AVAILABLE)
+  locationId                Int?
+  
+  // Financial fields
+  purchasedAt               DateTime?
+  purchaseCost              Decimal?  @db.Decimal(12,2)
+  currentBookValue          Decimal?  @db.Decimal(12,2)
+  depreciationMethod        DepreciationMethod @default(LINEAR)
+  depreciationRate          Decimal?  @db.Decimal(5,2)
+  depreciationEndDate       DateTime?
+  costCenter                String?
+  departmentId              Int?
+  
+  // Compliance fields
+  warrantyExpiresAt         DateTime?
+  notes                     String?
+  createdAt                 DateTime  @default(now())
+  updatedAt                 DateTime  @updatedAt
+  archivedAt                DateTime?
+  
+  // Relations
+  category                  AssetCategory @relation(fields: [categoryId], references: [id])
+  location                  Location? @relation(fields: [locationId], references: [id])
+  department                Department? @relation(fields: [departmentId], references: [id])
+  assignments               AssetAssignment[]
+  events                    AssetEvent[]
+  tickets                   Ticket[]
+  depreciationSchedules     DepreciationSchedule[]
+  
+  @@map("assets")
+}
+
+enum AssetStatus {
+  AVAILABLE
+  ASSIGNED
+  IN_REPAIR
+  RETIRED
+  LOST
+  STOLEN
+  DISPOSED
+}
+
+enum DepreciationMethod {
+  LINEAR
+  ACCELERATED
+  CUSTOM
+}
+
+// Asset Assignments (removed assigned_to from assets)
+model AssetAssignment {
+  id          Int       @id @default(autoincrement())
+  assetId     Int
+  userId      Int
+  validFrom   DateTime
+  validTo     DateTime?
+  note        String?
+  createdAt   DateTime  @default(now())
+  
+  // Relations
+  asset       Asset     @relation(fields: [assetId], references: [id])
+  user        User      @relation(fields: [userId], references: [id])
+  
+  @@map("asset_assignments")
+}
+
+// Asset Lifecycle Events
+model AssetEvent {
+  id          Int       @id @default(autoincrement())
+  assetId     Int
+  eventType   String    // 'created', 'assigned', 'serviced', 'returned', 'disposed'
+  payloadJson Json
+  occurredAt  DateTime  @default(now())
+  
+  // Relations
+  asset       Asset     @relation(fields: [assetId], references: [id])
+  
+  @@map("asset_events")
+}
+
+// Asset Categories
+model AssetCategory {
+  id              Int       @id @default(autoincrement())
+  name            String    @unique
+  description     String?
+  customFields    Json      @default("{}")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  // Relations
+  assets          Asset[]
+  
+  @@map("asset_categories")
+}
+
+// Location Management
+model Location {
+  id              Int       @id @default(autoincrement())
+  name            String    @unique
+  address         String?
+  contactPerson   String?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  // Relations
+  assets          Asset[]
+  
+  @@map("locations")
+}
+
+// Enhanced Ticket System with SLA
+model Ticket {
+  id              Int       @id @default(autoincrement())
+  type            TicketType
+  priority        Priority
+  status          TicketStatus @default(OPEN)
+  title           String
+  description     String
+  
+  assetId         Int?
+  requesterId     Int
+  assigneeId      Int?
+  
+  // SLA tracking
+  slaTargetAt     DateTime?
+  responseTargetAt DateTime?
+  resolutionTargetAt DateTime?
+  respondedAt     DateTime?
+  resolvedAt      DateTime?
+  
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  
+  // Relations
+  asset           Asset?    @relation(fields: [assetId], references: [id])
+  requester       User      @relation("TicketRequester", fields: [requesterId], references: [id])
+  assignee        User?     @relation("TicketAssignee", fields: [assigneeId], references: [id])
+  retours         Retour[]
+  
+  @@map("tickets")
+}
+
+enum TicketType {
+  REPAIR
+  REPLACEMENT
+  RETURN
+  MAINTENANCE
+  ASSIGNMENT
+  GENERAL
+}
+
+enum Priority {
+  P1  // Device blocking work - Response 1h, Resolve 8h
+  P2  // Degraded performance - Response 4h, Resolve 24h
+  P3  // General request - Response 1d, Resolve 5d
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  PENDING_APPROVAL
+  RESOLVED
+  CLOSED
+  CANCELLED
+}
+
+// Enhanced Return Management
+model Retour {
+  id              Int       @id @default(autoincrement())
+  ticketId        Int
+  carrier         String
+  trackingNumber  String?
+  labelUrl        String?
+  costCents       Int       @default(0)
+  status          RetourStatus @default(INITIATED)
+  
+  // Enhanced return fields
+  prepaid         Boolean   @default(false)
+  costCenter      String?
+  initiatedType   InitiatedType @default(ON_DEMAND)
+  departmentId    Int?
+  
+  createdAt       DateTime  @default(now())
+  
+  // Relations
+  ticket          Ticket    @relation(fields: [ticketId], references: [id])
+  department      Department? @relation(fields: [departmentId], references: [id])
+  
+  @@map("retours")
+}
+
+enum RetourStatus {
+  INITIATED
+  LABEL_CREATED
+  PICKED_UP
+  IN_TRANSIT
+  DELIVERED
+  PROCESSED
+  CANCELLED
+}
+
+enum InitiatedType {
+  AUTO
+  ON_DEMAND
+}
+
+// Depreciation Schedules
+model DepreciationSchedule {
+  id                  Int       @id @default(autoincrement())
+  assetId             Int
+  method              DepreciationMethod
+  startDate           DateTime
+  endDate             DateTime
+  monthlyAmount       Decimal   @db.Decimal(10,2)
+  remainingValue      Decimal   @db.Decimal(12,2)
+  lastCalculatedAt    DateTime?
+  createdAt           DateTime  @default(now())
+  
+  // Relations
+  asset               Asset     @relation(fields: [assetId], references: [id])
+  
+  @@map("depreciation_schedules")
+}
+
+// Push Notifications
+model PushNotification {
+  id          Int       @id @default(autoincrement())
+  userId      Int
+  type        NotificationType
+  title       String
+  message     String
+  payloadJson Json      @default("{}")
+  sentAt      DateTime  @default(now())
+  deliveredAt DateTime?
+  clickedAt   DateTime?
+  platform    Platform?
+  
+  // Relations
+  user        User      @relation(fields: [userId], references: [id])
+  
+  @@map("push_notifications")
+}
+
+enum NotificationType {
+  TICKET_UPDATE
+  SLA_ALERT
+  RETURN_REMINDER
+  ASSET_ASSIGNMENT
+  MAINTENANCE_DUE
+  WARRANTY_EXPIRING
+}
+
+enum Platform {
+  IOS
+  ANDROID
+  WEB
+}
+
+// Knowledge Base with Review Workflow
+model KnowledgeBase {
+  id                    Int       @id @default(autoincrement())
+  title                 String
+  content               String
+  category              String?
+  tags                  String[]
+  ownerId               Int
+  reviewerId            Int?
+  nextReviewAt          DateTime?
+  selfFixSuccessRate    Decimal?  @db.Decimal(5,2) @default(0)
+  status                KbStatus  @default(DRAFT)
+  
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+  
+  // Relations
+  owner                 User      @relation("ArticleOwner", fields: [ownerId], references: [id])
+  
+  @@map("knowledge_base")
+}
+
+enum KbStatus {
+  DRAFT
+  REVIEW_PENDING
+  APPROVED
+  PUBLISHED
+  ARCHIVED
+}
